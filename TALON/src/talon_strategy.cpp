@@ -73,7 +73,7 @@ class PhaseEditScreen : public LzScreen {
   void onEnter() override { rebuild(); }
   bool onEvent(const LzEvent &ev) override;
   void draw(U8G2 &g) override;
-  const char *hint() override { return "SEL:Edit Hold:Del BK:Back"; }
+  const char *hint() override { return "SEL:Edt Hld:Del BK:Back"; }
   void rebuild();
 
  private:
@@ -147,6 +147,7 @@ static void phaseDeleteConfirmed() {
   for (uint8_t i = phaseIdx; i + 1 < work.phaseCount; i++)
     work.phases[i] = work.phases[i + 1];
   work.phaseCount--;
+  if (work.loopTo >= work.phaseCount) work.loopTo = 0;
   dirty = true;
   OS.pop();
 }
@@ -302,7 +303,7 @@ void PhaseEditScreen::draw(U8G2 &g) {
 
 // ---------------- Strategy editor ----------------
 // rows: phases[0..n-1], +Add, GiveUp, GURetreat, EdgeEscape, EscResume,
-//       MatchDur, BoostThresh, BoostPhase, SetActive, Save
+//       MatchDur, BoostThresh, BoostPhase, LoopTo, SetActive, Save
 class StrategyEditScreen : public LzScreen {
  public:
   StrategyEditScreen() : LzScreen("EDIT") {}
@@ -311,7 +312,7 @@ class StrategyEditScreen : public LzScreen {
   void draw(U8G2 &g) override;
   const char *hint() override { return "SEL:Edit BK:Back"; }
   uint8_t sel = 0, top = 0;
-  uint8_t rowCount() const { return (uint8_t)(work.phaseCount + 10); }
+  uint8_t rowCount() const { return (uint8_t)(work.phaseCount + 11); }
 };
 static StrategyEditScreen stratEdit;
 
@@ -328,6 +329,11 @@ static void matchDurDone(bool saved) {
 static void boostThreshDone(bool saved) {
   if (!saved) return;
   work.boostThreshS = (uint16_t)tmpInt;
+  dirty = true;
+}
+static void loopToDone(bool saved) {
+  if (!saved) return;
+  work.loopTo = (uint8_t)(tmpInt - 1);  // 1-based UI
   dirty = true;
 }
 static void boostPhaseDone(bool saved) {
@@ -398,13 +404,18 @@ bool StrategyEditScreen::onEvent(const LzEvent &ev) {
     tmpInt = (int16_t)(work.boostPhase + 1);
     NumEditor.openI("Boost phase #", &tmpInt, 1, work.phaseCount, 1, nullptr,
                     nullptr, boostPhaseDone);
-  } else if (k == work.phaseCount + 8) {  // set active
+  } else if (k == work.phaseCount + 8) {  // loop point (1-based)
+    tmpInt = (int16_t)(work.loopTo + 1);
+    NumEditor.openI("Loop back to P#", &tmpInt, 1, work.phaseCount, 1, nullptr,
+                    nullptr, loopToDone);
+  } else if (k == work.phaseCount + 9) {  // set active
     G.cur.activeStrategy = (uint8_t)editSlot;
     Buzzer.play(SND_CONFIRM);
     Message.show("Active strategy:", work.name);
   } else {  // save (single batched flash write)
     if (editSlot >= 0) {
       if (work.boostPhase >= work.phaseCount) work.boostPhase = 0;  // clamp
+      if (work.loopTo >= work.phaseCount) work.loopTo = 0;
       G.strategies[editSlot] = work;
       talonSaveWithFeedback();
       dirty = false;
@@ -421,8 +432,12 @@ void StrategyEditScreen::draw(U8G2 &g) {
     char row[26];
     if (i < work.phaseCount) {
       Phase &p = work.phases[i];
-      snprintf(row, sizeof(row), "P%d %s %d.%ds", i + 1,
-               PHASE_TYPE_NAMES[p.type], p.durDs / 10, p.durDs % 10);
+      if (p.trigger == TR_TIME)
+        snprintf(row, sizeof(row), "P%d %s %d.%ds", i + 1,
+                 PHASE_TYPE_NAMES[p.type], p.durDs / 10, p.durDs % 10);
+      else
+        snprintf(row, sizeof(row), "P%d %s >%s", i + 1,
+                 PHASE_TYPE_NAMES[p.type], PHASE_TRIG_NAMES[p.trigger]);
     } else if (i == work.phaseCount) {
       snprintf(row, sizeof(row), "+ Add Phase");
     } else if (i == work.phaseCount + 1) {
@@ -448,6 +463,11 @@ void StrategyEditScreen::draw(U8G2 &g) {
     } else if (i == work.phaseCount + 7) {
       snprintf(row, sizeof(row), "Boost phase: P%d", work.boostPhase + 1);
     } else if (i == work.phaseCount + 8) {
+      if (work.loopTo)
+        snprintf(row, sizeof(row), "Loop back to: P%d", work.loopTo + 1);
+      else
+        snprintf(row, sizeof(row), "Loop back to: start");
+    } else if (i == work.phaseCount + 9) {
       snprintf(row, sizeof(row), "Set As Active%s",
                (editSlot >= 0 && G.cur.activeStrategy == editSlot) ? " (now)"
                                                                    : "");

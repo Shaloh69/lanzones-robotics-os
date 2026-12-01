@@ -125,7 +125,7 @@ void LzNumEditor::draw(U8G2 &g) {
 }
 
 const char *LzNumEditor::hint() {
-  return onTest_ ? "UD:+- SEL:Save ST:Test" : "UD:+- SEL:Save BK:Cancel";
+  return onTest_ ? "UD:+- SEL:Save ST:Test" : "UD SEL:Save BK:Cancel";
 }
 
 // ---------------- Enum editor ----------------

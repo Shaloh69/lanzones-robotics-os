@@ -18,9 +18,12 @@ static const SeqRef SEQS[] = {
     {SEQ_MATCH, 7}, {SEQ_LOW, 3},  {SEQ_BOOT, 3},
 };
 
-void LzBuzzer::begin() { pinMode(LZ_PIN_BUZZER, OUTPUT); }
+void LzBuzzer::begin() {
+  if (LZ_PIN_BUZZER != LZ_PIN_NONE) pinMode(LZ_PIN_BUZZER, OUTPUT);
+}
 
 void LzBuzzer::play(LzSound s) {
+  if (LZ_PIN_BUZZER == LZ_PIN_NONE) return;  // board has no buzzer
   if (s >= (uint8_t)(sizeof(SEQS) / sizeof(SEQS[0]))) return;
   seq_ = SEQS[s].p;
   len_ = SEQS[s].pairs;
@@ -31,7 +34,7 @@ void LzBuzzer::play(LzSound s) {
 
 void LzBuzzer::stop() {
   active_ = false;
-  noTone(LZ_PIN_BUZZER);
+  if (LZ_PIN_BUZZER != LZ_PIN_NONE) noTone(LZ_PIN_BUZZER);
 }
 
 void LzBuzzer::tick(uint32_t now) {
@@ -50,53 +53,134 @@ void LzBuzzer::tick(uint32_t now) {
   stepEnd_ = now + ms;
 }
 
-// ---------------- Status LED (single RGB) ----------------
+// ---------------- Status LEDs ----------------
+// resolve() returns a 0xRRGGBB colour on the RGB board, or a bit set of
+// lit traffic-light LEDs (T_RED/T_YEL/T_GRN) on the GPIO board.
+static const uint32_t C_RED = 0xFF0000, C_GREEN = 0x00FF00,
+                      C_BLUE = 0x0000FF, C_AMBER = 0xFF8C00;
+static const uint32_t T_RED = 1, T_YEL = 2, T_GRN = 4;
+static const uint32_t FAULT_MS = 3000;
+
+#if !LZ_STATUS_LED_RGB
+static const uint8_t TRAFFIC_PINS[3] = {LZ_PIN_LED_RED, LZ_PIN_LED_YELLOW,
+                                        LZ_PIN_LED_GREEN};
+#endif
+
 void LzLeds::begin() {
+#if LZ_STATUS_LED_RGB
   pixel_.begin();
   pixel_.setBrightness(80);  // full 255 is eye-searing at close range
   pixel_.show();             // off
+#else
+  for (uint8_t p : TRAFFIC_PINS)
+    if (p != LZ_PIN_NONE) {
+      pinMode(p, OUTPUT);
+      digitalWrite(p, LOW);
+    }
+#endif
 }
 
-// Resolves the priority-ordered state into an RGB color for `now`.
-// forceSolid collapses any blinking state to its ON color — used for the
-// single deterministic write when freezing begins, so the LED doesn't
-// land on an arbitrary blink phase for the whole frozen window.
-static uint32_t resolveColor(Adafruit_NeoPixel &px, LzLedState state,
-                            bool locked, bool lowBatt, uint32_t now,
-                            bool forceSolid) {
-  bool fastBlink = forceSolid || ((now / 120) & 1);
-  bool slowBlink = forceSolid || ((now / 400) & 1);
-  if (lowBatt) return fastBlink ? px.Color(255, 0, 0) : 0;       // top priority
-  if (state == LZLED_FAULT) return fastBlink ? px.Color(255, 0, 0) : 0;
-  if (locked) return px.Color(0, 0, 255);                        // solid blue
-  switch (state) {
-    case LZLED_READY:     return px.Color(0, 255, 0);            // solid green
-    case LZLED_ARMED:     return fastBlink ? px.Color(0, 255, 0) : 0;
-    case LZLED_POSTMATCH: return slowBlink ? px.Color(255, 140, 0) : 0;
-    default:              return 0;                               // OFF
+void LzLeds::setState(LzLedState s) {
+  if (s == LZLED_FAULT) {
+    faultUntil_ = millis() + FAULT_MS;  // overlay; base state untouched
+    if (!faultUntil_) faultUntil_ = 1;
+    return;
   }
+  state_ = s;
+}
+
+void LzLeds::startCountdown(uint32_t totalMs) {
+  state_ = LZLED_COUNTDOWN;
+  cdT0_ = millis();
+  cdTotal_ = totalMs;
+}
+
+void LzLeds::write(uint32_t c) {
+#if LZ_STATUS_LED_RGB
+  pixel_.setPixelColor(0, c);
+  pixel_.show();
+#else
+  for (uint8_t i = 0; i < 3; i++)
+    if (TRAFFIC_PINS[i] != LZ_PIN_NONE)
+      digitalWrite(TRAFFIC_PINS[i], (c >> i) & 1 ? HIGH : LOW);
+#endif
+}
+
+// forceSolid collapses blinking to its ON phase — used for the single
+// deterministic write when the WS2812 freezes for RUN MODE.
+uint32_t LzLeds::resolve(uint32_t now, bool forceSolid) const {
+  bool fast = forceSolid || ((now / 120) & 1);
+  bool slow = forceSolid || ((now / 400) & 1);
+  bool fault = faultUntil_ && (int32_t)(now - faultUntil_) < 0;
+#if LZ_STATUS_LED_RGB
+  if (fault) return fast ? C_RED : 0;
+  if (lowBatt_) return fast ? C_RED : 0;
+  if (locked_) return C_BLUE;
+  switch (state_) {
+    case LZLED_READY:
+    case LZLED_MANUAL:    return C_GREEN;
+    case LZLED_STANDBY:   return C_RED;
+    case LZLED_ARMED:
+    case LZLED_COUNTDOWN:
+    case LZLED_RUNNING:
+    case LZLED_ESCAPE:    return fast ? C_GREEN : 0;
+    case LZLED_POSTMATCH: return slow ? C_AMBER : 0;
+    default:              return 0;
+  }
+#else
+  if (fault) return fast ? T_RED : 0;  // refused to arm etc. — 3 s only
+  uint32_t out = 0;
+  switch (state_) {
+    case LZLED_READY:     out = T_GRN; break;
+    case LZLED_ARMED:
+    case LZLED_RUNNING:   out = fast ? T_GRN : 0; break;
+    case LZLED_ESCAPE:    out = T_RED | (fast ? T_GRN : 0); break;
+    case LZLED_MANUAL:    out = T_YEL; break;
+    case LZLED_STANDBY:   out = T_RED; break;  // armed: red solid, motors off
+    case LZLED_POSTMATCH: out = slow ? T_YEL : 0; break;
+    case LZLED_COUNTDOWN: {
+      uint32_t el = now - cdT0_;
+      uint32_t rem = el >= cdTotal_ ? 0 : cdTotal_ - el;
+      uint32_t sec = (rem + 999) / 1000;      // the number on the OLED
+      bool pulse = (rem % 1000) >= 500;       // first half of each second
+      if (sec >= 4) out = pulse ? T_RED : 0;
+      else if (sec >= 2) out = pulse ? T_YEL : 0;
+      else out = fast ? (T_RED | T_YEL) : 0;  // last second: get ready
+      return out;  // the countdown owns all three lights
+    }
+    default: break;
+  }
+  bool calm = state_ == LZLED_READY || state_ == LZLED_POSTMATCH ||
+              state_ == LZLED_MANUAL || state_ == LZLED_OFF;
+  if (calm && lowBatt_ && slow) out |= T_RED;
+  if (calm && locked_ && state_ == LZLED_READY && (now % 1000) < 120) out |= T_YEL;
+  return out;
+#endif
 }
 
 void LzLeds::setFrozen(bool f) {
+#if !LZ_STATUS_LED_RGB
+  // A GPIO write never masks interrupts, so plain LEDs keep animating
+  // through RUN MODE — the freeze only exists for the WS2812 bit-bang.
+  (void)f;
+#else
   if (f == frozen_) return;
   frozen_ = f;
   if (!frozen_) return;  // unfreezing: next tick() resumes normal updates
-  // One last deliberate write before going silent for the whole RUN MODE
-  // window (see header comment) — deterministic, not blink-phase-dependent.
-  uint32_t c = resolveColor(pixel_, state_, locked_, lowBatt_, 0, true);
+  uint32_t c = resolve(0, true);
   if (c == lastColor_) return;
   lastColor_ = c;
-  pixel_.setPixelColor(0, c);
-  pixel_.show();
+  write(c);
+#endif
 }
 
 void LzLeds::tick(uint32_t now) {
-  if (frozen_) return;  // no transitions during RUN MODE (interrupt safety)
-  uint32_t c = resolveColor(pixel_, state_, locked_, lowBatt_, now, false);
-  if (c == lastColor_) return;  // change-driven: skip the bit-bang write
+  if (frozen_) return;  // no transitions during RUN MODE (WS2812 only)
+  if (faultUntil_ && (int32_t)(now - faultUntil_) >= 0) faultUntil_ = 0;
+  uint32_t c = resolve(now, false);
+  if (c == lastColor_) return;  // change-driven: skip redundant writes
   lastColor_ = c;
-  pixel_.setPixelColor(0, c);
-  pixel_.show();
+  write(c);
 }
 
 // ---------------- Battery / power monitor (INA219) ----------------

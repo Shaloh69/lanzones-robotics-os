@@ -6,6 +6,9 @@
 #include "LzConfig.h"
 
 bool LzEeprom::probe(uint8_t addr) {
+  // May run from the boot-time config load, before the OLED has started the
+  // bus — begin() is idempotent on both cores.
+  Wire.begin();
   Wire.beginTransmission(addr);
   return Wire.endTransmission() == 0;
 }

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Team Lanzones. Partnered by Koogs Robotics. All rights reserved.
 #include "LzOS.h"
 
-#include <IWatchdog.h>
+#include "LzPlatform.h"
 
 #include "LzStore.h"
 #include "LzUi.h"
@@ -17,8 +17,8 @@ LzBattery Battery;
 void LzOS::begin(const char *name, const char *bid) {
   osName = name;
   buildId = bid;
-  Serial.begin(115200);  // USB-CDC (or USART1 PA9/PA10): debug + config
-                         // export/import; see platformio.ini's CDC note
+  Serial.begin(115200);  // STM32: USB-CDC; ESP32: the DevKit's USB-UART.
+                         // Debug + config export/import + virtual buttons
   LzVirtualInput::begin();  // menu-testing input with no buttons wired
   Buttons.begin();
   Display.begin();
@@ -26,7 +26,7 @@ void LzOS::begin(const char *name, const char *bid) {
   Leds.begin();
   Battery.begin();
   // Watchdog (spec 6.2) — resets the board if the main loop ever hangs.
-  IWatchdog.begin(LZ_WATCHDOG_US);
+  lzWdtBegin(LZ_WATCHDOG_US);
   Buzzer.play(SND_BOOT);
 }
 
@@ -35,7 +35,7 @@ void LzOS::begin(const char *name, const char *bid) {
 static void splashWait(uint32_t ms) {
   uint32_t t0 = millis();
   while (millis() - t0 < ms) {
-    IWatchdog.reload();
+    lzWdtFeed();
     Buzzer.tick(millis());
   }
 }
@@ -129,7 +129,7 @@ bool LzOS::runActive() const { return lzStoreRunGuard; }
 
 void LzOS::tick() {
   uint32_t now = millis();
-  IWatchdog.reload();  // fed every loop — watchdog trips only on a real hang
+  lzWdtFeed();  // fed every loop — watchdog trips only on a real hang
   LzVirtualInput::tick(now);  // feeds virtual taps before poll() reads them
   Buttons.poll(now);
 

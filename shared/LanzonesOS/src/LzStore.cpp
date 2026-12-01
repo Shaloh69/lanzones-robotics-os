@@ -1,16 +1,19 @@
 // Copyright (c) 2026 Team Lanzones. Partnered by Koogs Robotics. All rights reserved.
 #include "LzStore.h"
 
-#include <IWatchdog.h>
-#include "stm32f4xx_hal.h"
-
 #include "LzConfig.h"
 #include "LzEeprom.h"
+#include "LzPlatform.h"
 
-volatile bool lzStoreRunGuard = false;
-
+#if defined(ARDUINO_ARCH_ESP32)
+#include <Preferences.h>
+#else
+#include "stm32f4xx_hal.h"
 static const uint32_t STORE_ADDR = 0x08060000UL;  // F411CE sector 7 (128 KB)
 static const uint32_t STORE_SECTOR = FLASH_SECTOR_7;
+#endif
+
+volatile bool lzStoreRunGuard = false;
 
 struct StoreHeader {
   uint32_t magic;
@@ -58,14 +61,62 @@ static bool loadFromEeprom(void *payload, uint16_t size, uint16_t version) {
   return storedCrc == LzStore::crc32(payload, size);
 }
 
-bool LzStore::load(void *payload, uint16_t size, uint16_t version) {
+#if defined(ARDUINO_ARCH_ESP32)
+// ESP32: the same header + payload + CRC image, kept as one NVS blob
+// (wear-levelled by NVS itself; no sector erase stall like the STM32).
+static const char *const NVS_NS = "lzstore";
+static const char *const NVS_KEY = "img";
+
+static bool loadInternal(void *payload, uint16_t size, uint16_t version) {
+  Preferences p;
+  if (!p.begin(NVS_NS, true)) return false;  // namespace absent = blank
+  size_t total = sizeof(StoreHeader) + size + 4;
+  bool ok = p.getBytesLength(NVS_KEY) == total;
+  uint8_t *buf = ok ? (uint8_t *)malloc(total) : nullptr;
+  if (buf) ok = p.getBytes(NVS_KEY, buf, total) == total;
+  p.end();
+  if (!buf) return false;
+  const StoreHeader *h = (const StoreHeader *)buf;
+  if (ok) ok = h->magic == STORE_MAGIC && h->version == version && h->size == size;
+  if (ok) {
+    uint32_t storedCrc;
+    memcpy(&storedCrc, buf + sizeof(StoreHeader) + size, 4);
+    ok = storedCrc == LzStore::crc32(buf, sizeof(StoreHeader) + size);
+  }
+  if (ok) memcpy(payload, buf + sizeof(StoreHeader), size);
+  free(buf);
+  return ok;
+}
+
+static bool saveInternal(const void *payload, uint16_t size, uint16_t version) {
+  size_t total = sizeof(StoreHeader) + size + 4;
+  uint8_t *buf = (uint8_t *)malloc(total);
+  if (!buf) return false;
+  StoreHeader h{STORE_MAGIC, version, size};
+  memcpy(buf, &h, sizeof(h));
+  memcpy(buf + sizeof(h), payload, size);
+  uint32_t crc = LzStore::crc32(buf, sizeof(h) + size);
+  memcpy(buf + sizeof(h) + size, &crc, 4);
+  Preferences p;
+  bool ok = p.begin(NVS_NS, false) && p.putBytes(NVS_KEY, buf, total) == total;
+  p.end();
+  free(buf);
+  if (ok) {  // verify readback, same contract as the STM32 path
+    uint8_t *chk = (uint8_t *)malloc(size);
+    ok = chk && loadInternal(chk, size, version) && memcmp(chk, payload, size) == 0;
+    free(chk);
+  }
+  return ok;
+}
+#else
+static bool loadInternal(void *payload, uint16_t size, uint16_t version) {
   const StoreHeader *h = (const StoreHeader *)STORE_ADDR;
   bool flashValid = h->magic == STORE_MAGIC && h->version == version &&
                     h->size == size;
   if (flashValid) {
     const uint8_t *body = (const uint8_t *)(STORE_ADDR + sizeof(StoreHeader));
     uint32_t storedCrc = *(const uint32_t *)(body + size);
-    uint32_t calc = crc32((const void *)STORE_ADDR, sizeof(StoreHeader) + size);
+    uint32_t calc = LzStore::crc32((const void *)STORE_ADDR, sizeof(StoreHeader) + size);
     flashValid = (storedCrc == calc);
   }
   if (flashValid) {
@@ -73,9 +124,7 @@ bool LzStore::load(void *payload, uint16_t size, uint16_t version) {
     memcpy(payload, body, size);
     return true;
   }
-  // Internal flash blank/corrupt (e.g. a fresh chip, or a version bump) —
-  // fall back to the EEPROM mirror, if one is present.
-  return loadFromEeprom(payload, size, version);
+  return false;
 }
 
 static bool programWords(uint32_t addr, const uint8_t *data, uint32_t len) {
@@ -89,12 +138,10 @@ static bool programWords(uint32_t addr, const uint8_t *data, uint32_t len) {
   return true;
 }
 
-bool LzStore::save(const void *payload, uint16_t size, uint16_t version) {
-  if (lzStoreRunGuard) return false;  // spec 6.1: never write flash in RUN MODE
-
+static bool saveInternal(const void *payload, uint16_t size, uint16_t version) {
   StoreHeader h{STORE_MAGIC, version, size};
 
-  IWatchdog.reload();  // sector erase can take seconds — feed first
+  lzWdtFeed();  // sector erase can take seconds — feed first
   HAL_FLASH_Unlock();
   __HAL_FLASH_CLEAR_FLAG(FLASH_FLAG_EOP | FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR |
                          FLASH_FLAG_PGAERR | FLASH_FLAG_PGPERR |
@@ -106,21 +153,35 @@ bool LzStore::save(const void *payload, uint16_t size, uint16_t version) {
   er.VoltageRange = FLASH_VOLTAGE_RANGE_3;
   uint32_t badSector = 0;
   bool ok = (HAL_FLASHEx_Erase(&er, &badSector) == HAL_OK);
-  IWatchdog.reload();
+  lzWdtFeed();
 
   if (ok) ok = programWords(STORE_ADDR, (const uint8_t *)&h, sizeof(h));
   if (ok)
     ok = programWords(STORE_ADDR + sizeof(h), (const uint8_t *)payload, size);
   if (ok) {
-    uint32_t crc = crc32((const void *)STORE_ADDR, sizeof(h) + size);
+    uint32_t crc = LzStore::crc32((const void *)STORE_ADDR, sizeof(h) + size);
     ok = programWords(STORE_ADDR + sizeof(h) + size, (const uint8_t *)&crc, 4);
   }
   HAL_FLASH_Lock();
-  IWatchdog.reload();
+  lzWdtFeed();
 
   // verify readback
   if (ok)
     ok = (memcmp((const void *)(STORE_ADDR + sizeof(h)), payload, size) == 0);
+  return ok;
+}
+#endif
+
+bool LzStore::load(void *payload, uint16_t size, uint16_t version) {
+  if (loadInternal(payload, size, version)) return true;
+  // Internal store blank/corrupt (e.g. a fresh chip, or a version bump) —
+  // fall back to the EEPROM mirror, if one is present.
+  return loadFromEeprom(payload, size, version);
+}
+
+bool LzStore::save(const void *payload, uint16_t size, uint16_t version) {
+  if (lzStoreRunGuard) return false;  // spec 6.1: never write flash in RUN MODE
+  bool ok = saveInternal(payload, size, version);
 
   // Best-effort EEPROM mirror (spec 1) — only after internal flash (the
   // authoritative copy) has already succeeded and verified. EEPROM absence
@@ -140,7 +201,7 @@ bool LzStore::save(const void *payload, uint16_t size, uint16_t version) {
         eepOk = LzEeprom::write(LZ_EEPROM_ADDR, sizeof(eh) + size,
                                 (const uint8_t *)&pcrc, 4);
       (void)eepOk;  // mirror only; internal flash is what "save succeeded" means
-      IWatchdog.reload();
+      lzWdtFeed();
     }
   }
 

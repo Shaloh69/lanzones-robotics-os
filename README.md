@@ -149,11 +149,37 @@ free pins, so neither costs anything.
 > marked `NOT FINAL` until the custom PCB layout lands. Update one file per
 > project — no logic changes needed.
 
+### TALON on the ESP32 board
+
+TALON also builds for the **ESP32 DevKit V1** sumobot board (`pio run -e
+esp32dev`). Same menus, strategies, profiles and RUN MODE engine — only the
+hardware layer differs, and the code picks it automatically:
+
+| | STM32 Black Pill | ESP32 DevKit |
+|---|---|---|
+| Opponent sensors | 5x VL53L1X ToF via PCF8574 | 5x analog (Sharp-class) on ADC1, model selectable per sensor |
+| Edge sensors | PCF8574 inputs | IO17 / IO16 direct |
+| Motors | PWM+DIR (or ESC) | 2x BTS7960, Dual-PWM on IO25/26 + IO27/14 |
+| Buttons | 5 | OK (IO23), UP (IO19), DOWN (IO18); double-click OK = BACK; BOOT = START |
+| Status | WS2812 + buzzer | one LED on IO13, no buzzer |
+| Storage | flash sector 7 | NVS (Preferences) |
+
+**Blackbox (ESP32):** every match, DRIVE run and Track test is recorded —
+20 snapshots/s of all sensors, phase, commanded vs. actual motor output,
+plus every event (phase change + why, edge escape, give-up, boost, remote
+key) and a full settings snapshot. Recorded to RAM during the fight, saved
+to flash after; last 10 kept. Summaries: TOOLS > Blackbox. Full CSVs over
+USB: `python TALON/tools/blackbox_pull.py` (writes `./blackbox/`).
+
+Pins live in [`TALON/include/pin_config.h`](TALON/include/pin_config.h) and
+[`LzPins.h`](shared/LanzonesOS/src/LzPins.h). Upload over the DevKit's own
+USB port: `pio run -e esp32dev -t upload`.
+
 ## Build & upload
 
 ```
 cd TALON            # or VECTOR
-pio run             # build
+pio run             # build (TALON defaults to the STM32 env; ESP32: -e esp32dev)
 pio run -t upload   # flash — board in DFU mode first:
                     # hold BOOT0, tap NRST, release BOOT0
 ```

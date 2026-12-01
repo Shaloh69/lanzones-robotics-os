@@ -67,7 +67,7 @@ class LzEnumEditor : public LzScreen {
             uint8_t *target, void (*onDone)(bool saved) = nullptr);
   bool onEvent(const LzEvent &ev) override;
   void draw(U8G2 &g) override;
-  const char *hint() override { return "UD:Change SEL:Save BK:Cancel"; }
+  const char *hint() override { return "UD SEL:Save BK:Cancel"; }
 
  private:
   const char *label_ = "";
@@ -102,7 +102,7 @@ class LzConfirmScreen : public LzScreen {
   bool onEvent(const LzEvent &ev) override;
   void onTick(uint32_t now) override;
   void draw(U8G2 &g) override;
-  const char *hint() override { return "Hold SEL:Confirm BK:Cancel"; }
+  const char *hint() override { return "Hold SEL:OK BK:Cancel"; }
 
  private:
   char what_[26] = "";

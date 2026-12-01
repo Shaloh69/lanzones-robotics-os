@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Team Lanzones. Partnered by Koogs Robotics. All rights reserved.
 #include "LzDisplay.h"
+#include "LzPins.h"
 #include "LzScreen.h"
 
 void LzDisplay::begin() {
@@ -77,9 +78,35 @@ bool LzDisplay::render(uint32_t now, LzScreen *top, const char *breadcrumb,
   top->draw(u8g2_);             // body rows 2-5
   u8g2_.drawHLine(0, 53, 128);  // bottom divider
 
-  // Row 6: hint bar
+  // Row 6: hint bar. Hints are written with the button names (UD/SEL/BK/
+  // ST); boards driven another way rename them so the bar names real keys:
+  //  - remote UI:        UD -> ^v, SEL -> OK, BK -> <, ST -> >
+  //  - OK double-click:  BK -> 2xOK
   u8g2_.setFont(u8g2_font_5x7_tr);
-  u8g2_.drawStr(0, 63, top->hint());
+  static const char *const FROM[4] = {"UD:", "SEL:", "BK:", "ST:"};
+  static const char *const TO_REMOTE[4] = {"^v:", "OK:", "<:", ">:"};
+  static const char *const TO_DCLICK[4] = {"UD:", "SEL:", "2xOK:", "ST:"};
+  const char *const *to = LZ_REMOTE_UI ? TO_REMOTE
+                          : (LZ_PIN_BTN_BACK == LZ_PIN_NONE) ? TO_DCLICK
+                                                             : FROM;
+  const char *h = top->hint();
+  char hb[48];
+  size_t n = 0;
+  for (const char *p = h; *p && n + 6 < sizeof(hb);) {
+    uint8_t k = 0;
+    for (; k < 4; k++)
+      if (strncmp(p, FROM[k], strlen(FROM[k])) == 0) break;
+    if (k < 4) {
+      size_t l = strlen(to[k]);
+      memcpy(hb + n, to[k], l);
+      n += l;
+      p += strlen(FROM[k]);
+    } else {
+      hb[n++] = *p++;
+    }
+  }
+  hb[n] = 0;
+  u8g2_.drawStr(0, 63, hb);
 
   flushChangedTiles();  // partial/dirty-region transfer (spec 6.1)
   return true;

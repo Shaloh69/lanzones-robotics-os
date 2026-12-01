@@ -3,6 +3,10 @@
 
 #include "LzOS.h"
 
+// Project hook for extra serial keys (e.g. TALON's '@' sensor stream).
+void lzSerialKeyHook(char c) __attribute__((weak));
+void lzSerialKeyHook(char c) { (void)c; }
+
 // WASD-style, not first-letter mnemonics: W/S give UP/DOWN real vertical
 // keyboard correspondence (matches near-universal gaming muscle memory),
 // which matters far more than mnemonics since UP/DOWN dominate menu
@@ -24,7 +28,8 @@ void LzVirtualInput::tick(uint32_t now) {
   (void)now;
   uint8_t budget = 8;  // bounded work per tick, never blocks the loop
   while (Serial.available() && budget--) {
-    switch ((char)Serial.read()) {
+    char c = (char)Serial.read();
+    switch (c) {
       case 'w': Buttons.virtualTap(BTN_UP); break;
       case 'W': Buttons.virtualHold(BTN_UP); break;
       case 's': Buttons.virtualTap(BTN_DOWN); break;
@@ -35,8 +40,9 @@ void LzVirtualInput::tick(uint32_t now) {
       case 'D': Buttons.virtualHold(BTN_BACK); break;
       case 'x': Buttons.virtualTap(BTN_START); break;
       case 'X': Buttons.virtualHold(BTN_START); break;
+      case '!': Buttons.setDiag(!Buttons.diag()); break;  // raw pin log
       case '?': printHelp(); break;
-      default: break;  // ignore line endings / stray bytes quietly
+      default: lzSerialKeyHook(c); break;  // project keys; else ignored
     }
   }
 }

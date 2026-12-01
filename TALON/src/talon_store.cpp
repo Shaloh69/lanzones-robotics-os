@@ -3,48 +3,74 @@
 #include <LzStore.h>
 #include <LzUi.h>
 
+#include "talon_blackbox.h"
 #include "talon_model.h"
 
 TalonStore G;
+static TalonStore flashCopy;  // what flash holds right now (auto-save diff)
+static void markSaved() { memcpy(&flashCopy, &G, sizeof(G)); }
 
 const char *const PHASE_TYPE_NAMES[PH_TYPE_COUNT] = {
     "S:Spin", "S:Sweep", "S:Charge",
     "A:Ram", "A:Curve", "A:SideSlam",
     "R:Bk+Turn", "R:Backup", "R:Center",
-    "S:Crawl", "AngledTurn",
+    "S:Crawl", "AngledTurn", "S:Wait", "S:Forward",
 };
-const char *const PHASE_TRIG_NAMES[TR_COUNT] = {"Time", "Opponent", "Edge", "Contact"};
+const char *const EDGE_MODE_NAMES[3] = {"Normal", "Inverted", "OFF (not fitted)"};
+const char *const PHASE_TRIG_NAMES[TR_COUNT] = {"Time", "Opponent", "Edge",
+                                                "Contact", "Lost opp"};
 const char *const RETREAT_NAMES[3] = {"Bk+Turn", "Backup", "Center"};
 const char *const RESUME_NAMES[3] = {"Restart", "NextPhase", "ToSearch"};
 const char *const SLIP_RESP_NAMES[3] = {"ReducePwr", "AlertOnly", "Retreat"};
 const char *const IGN_SENSOR_NAMES[8] = {
-    "Front ToF", "Angled-L ToF", "Angled-R ToF",
-    "Wide-L ToF", "Wide-R ToF", "Edge-L", "Edge-R", "Contact"};
-// ToF array index (0=Wide-L,1=Angled-L,2=Front,3=Angled-R,4=Wide-R) -> bit
+    "Center sensor", "Left sensor", "Right sensor",
+    "Side-L sensor", "Side-R sensor", "Edge-L", "Edge-R", "Contact"};
+const char *const OPP_SENSOR_NAMES[5] = {"Side-L", "Left  ", "Center", "Right ", "Side-R"};
+const char *const SENSOR_MODEL_NAMES[SM_COUNT] = {
+    "GP2Y0A21 10-80", "GP2Y0A02 20-150", "GP2Y0A41 4-30",
+    "Digital Act-LO", "Digital Act-HI"};
+const char *const SENSOR_FILTER_NAMES[3] = {"Off", "Median-3", "Median-5"};
+// Sensor array index (0=Side-L,1=Left,2=Center,3=Right,4=Side-R) -> bit
 const uint8_t TOF_IGN_BIT[5] = {IGN_TOF_WL, IGN_TOF_AL, IGN_TOF_FRONT,
                                 IGN_TOF_AR, IGN_TOF_WR};
 
 void talonDefaults() {
   G = TalonStore();
-  // ship one example strategy so RUN MODE works out of the box
-  Strategy &s = G.strategies[0];
-  snprintf(s.name, sizeof(s.name), "DEFAULT");
-  s.used = 1;
-  s.phaseCount = 3;
-  s.phases[0] = {PH_SEARCH_SWEEP, TR_OPPONENT, 30};
-  s.phases[1] = {PH_ATT_CURVE, TR_TIME, 20};
-  s.phases[2] = {PH_ATT_RAM, TR_EDGE, 50};
-  s.giveUpDs = 40;
-  s.giveUpRetreat = 0;
+  // ship nine ready strategies (preset library) so RUN works out of the box
+  talonLoadDefaultStrategies();
 }
 
 bool talonLoad() {
-  if (LzStore::load(&G, sizeof(G), TALON_STORE_VERSION)) return true;
-  talonDefaults();
-  return false;
+  bool ok = LzStore::load(&G, sizeof(G), TALON_STORE_VERSION);
+  if (!ok) talonDefaults();
+  markSaved();  // fresh defaults get written by the first auto-save change
+  return ok;
 }
 
-bool talonSaveAll() { return LzStore::save(&G, sizeof(G), TALON_STORE_VERSION); }
+bool talonSaveAll() {
+  bool ok = LzStore::save(&G, sizeof(G), TALON_STORE_VERSION);
+  if (ok) markSaved();
+  return ok;
+}
+
+void talonAutoSaveTick(uint32_t now) {
+#if defined(ARDUINO_ARCH_ESP32)
+  static uint32_t lastCheck = 0, changedAt = 0;
+  if (now - lastCheck < 500) return;
+  lastCheck = now;
+  if (OS.runActive() || bbRecording()) return;  // never mid-fight / mid-log
+  if (memcmp(&flashCopy, &G, sizeof(G)) == 0) {
+    changedAt = 0;
+    return;
+  }
+  if (!changedAt) changedAt = now;
+  if (now - changedAt < 3000) return;  // let a burst of edits settle
+  talonSaveAll();
+  changedAt = 0;
+#else
+  (void)now;
+#endif
+}
 
 void talonSaveWithFeedback() {
   // immediate feedback before the blocking erase (drawn directly, since the

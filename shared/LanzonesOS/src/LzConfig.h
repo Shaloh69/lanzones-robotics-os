@@ -17,6 +17,7 @@
 #define LZ_FASTSCROLL_AFTER  800   // ms held before UP/DOWN fast-scroll kicks in
 #define LZ_FASTSCROLL_EVERY  60    // ms between fast-scroll repeats
 #define LZ_HOLD_MS           1000  // hold-to-confirm gesture length
+#define LZ_DCLICK_MS         250   // OK double-click window (= BACK on 3-button boards)
 
 // Battery: INA219 power monitor on the shared I2C bus (spec 1) — replaces
 // the old voltage-divider ADC read. No pin cost; shunt resistor value is a

@@ -2,6 +2,8 @@
 //
 // 5-button non-blocking input: timed debounce (no delay()), auto-repeat
 // fast-scroll for held UP/DOWN, 1 s HOLD gesture for hold-to-confirm.
+// Boards with no BACK button (LZ_PIN_BTN_BACK == LZ_PIN_NONE) get BACK from
+// a double-click of SELECT (OK) instead.
 #pragma once
 #include <Arduino.h>
 #include "LzConfig.h"
@@ -32,9 +34,19 @@ class LzButtons {
   // (hold-to-confirm, name-editor finish), matching a real ~1s hold.
   void virtualTap(LzBtn b);
   void virtualHold(LzBtn b);
+  // Remote input: keeps b "down" for ms from now; calling again before it
+  // expires extends the same press (IR repeat frames -> a real hold, so
+  // fast-scroll and hold-to-confirm work from a remote too).
+  void virtualPress(LzBtn b, uint16_t ms);
+
+  // Wiring diagnostic ('!' over serial): prints every raw level change of
+  // the physical button pins with a millisecond timestamp.
+  void setDiag(bool on) { diag_ = on; Serial.println(on ? F("[BTN] diag ON") : F("[BTN] diag OFF")); }
+  bool diag() const { return diag_; }
 
  private:
   void push(LzBtn b, LzEvType t);
+  void okDoubleClick(bool ok, uint32_t now, bool phys[]);
   bool raw_[BTN_COUNT] = {};
   bool stable_[BTN_COUNT] = {};
   uint32_t lastEdge_[BTN_COUNT] = {};
@@ -42,6 +54,13 @@ class LzButtons {
   uint32_t lastRepeat_[BTN_COUNT] = {};
   bool holdFired_[BTN_COUNT] = {};
   uint32_t virtualUntil_[BTN_COUNT] = {};  // 0 = no active virtual press
+  // OK double-click -> BACK (3-button boards)
+  enum OkState : uint8_t { OK_IDLE, OK_DOWN1, OK_WAIT2, OK_SELECT, OK_BACK };
+  OkState okState_ = OK_IDLE;
+  bool okRaw_ = false, okStable_ = false;
+  uint32_t okEdge_ = 0, okT_ = 0;
+  bool diag_ = false;
+  uint8_t diagLast_ = 0xFF;
   static const uint8_t QLEN = 8;
   LzEvent q_[QLEN];
   uint8_t qHead_ = 0, qTail_ = 0;

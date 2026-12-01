@@ -4,11 +4,13 @@
 // power monitor.
 #pragma once
 #include <Adafruit_INA219.h>
-#include <Adafruit_NeoPixel.h>
 #include <Arduino.h>
 
 #include "LzConfig.h"
 #include "LzPins.h"
+#if LZ_STATUS_LED_RGB
+#include <Adafruit_NeoPixel.h>
+#endif
 
 // ---------------- Buzzer ----------------
 enum LzSound : uint8_t {
@@ -29,44 +31,59 @@ class LzBuzzer {
   bool active_ = false;
 };
 
-// ---------------- Status LED (single addressable RGB, spec 1) ------------
-// Replaces the old discrete green/red LEDs with one WS2812-style pixel and
-// a small priority-ordered state machine, since only one color shows at a
-// time: low-battery > fault > locked > base state > off. NeoPixel .show()
-// bit-bangs ~30us per pixel with interrupts briefly disabled — only called
-// when the resolved color actually changes (change-driven, like the OLED),
-// never per loop iteration.
+// ---------------- Status LEDs (spec 1) ------------
+// Two hardware flavours, one state machine:
+//  - LZ_STATUS_LED_RGB 1: one WS2812 pixel (STM32 board), colour-coded.
+//    NeoPixel .show() bit-bangs ~30us with interrupts briefly disabled —
+//    only called when the resolved colour actually changes.
+//  - LZ_STATUS_LED_RGB 0: up to three plain GPIO LEDs used as a traffic
+//    light, RED / YELLOW / GREEN (ESP32 board). Unwired colours = LZ_PIN_NONE.
+// Priority: fault (3 s) > low battery > locked > base state.
 enum LzLedState : uint8_t {
-  LZLED_READY,      // solid green — idle/healthy
-  LZLED_ARMED,      // fast-blink green — countdown/running
-  LZLED_POSTMATCH,  // slow-blink amber — match ended, awaiting Quick Rematch
-  LZLED_FAULT,      // fast-blink red — refused to arm / hard error
+  LZLED_READY,      // RGB solid green   | traffic: green solid
+  LZLED_ARMED,      // RGB fast green    | traffic: green fast (generic busy)
+  LZLED_POSTMATCH,  // RGB slow amber    | traffic: yellow slow
+  LZLED_FAULT,      // RGB fast red      | traffic: red fast — OVERLAY that
+                    // clears itself after 3 s (never sticks)
   LZLED_OFF,
+  LZLED_COUNTDOWN,  // start countdown: see startCountdown()
+  LZLED_RUNNING,    // RGB fast green    | traffic: green fast
+  LZLED_ESCAPE,     // RGB fast green    | traffic: red solid + green fast
+  LZLED_MANUAL,     // RGB solid green   | traffic: yellow solid
+  LZLED_STANDBY,    // ARMED, waiting for GO: RGB solid red | traffic: red solid
 };
 
 class LzLeds {
  public:
   void begin();
-  void setState(LzLedState s) { state_ = s; }
-  void setLocked(bool l) { locked_ = l; }        // overlay: solid blue
-  void setLowBattery(bool low) { lowBatt_ = low; }  // overlay: pulsing red, top priority
-  // Freeze all color transitions (spec, this pass): while frozen, tick()
-  // never calls .show() — the WS2812 bit-bang briefly disables interrupts,
-  // and that must never happen during the 200Hz control ISR's window
-  // (RUN MODE, tied 1:1 to OS::setRunActive). One deterministic, non-
-  // blinking write happens at the moment freezing STARTS so the LED
-  // doesn't land on an arbitrary blink phase for the whole match; nothing
-  // else is written until unfrozen. Outside RUN MODE, unrestricted.
+  // LZLED_FAULT is a 3 s overlay; every other state replaces the base state
+  void setState(LzLedState s);
+  // Countdown light sequence over totalMs (traffic: red blink each second
+  // for 5-4, yellow for 3-2, red+yellow fast in the last second).
+  void startCountdown(uint32_t totalMs);
+  void setLocked(bool l) { locked_ = l; }        // overlay: blue / yellow blip
+  void setLowBattery(bool low) { lowBatt_ = low; }  // overlay: red
+  // Freeze all colour transitions (WS2812 only): while frozen, tick()
+  // never calls .show() — the bit-bang briefly disables interrupts, and
+  // that must never happen during the 200Hz control ISR's window (RUN MODE,
+  // tied 1:1 to OS::setRunActive). One deterministic write happens when
+  // freezing STARTS. Plain GPIO LEDs never freeze (no interrupt masking).
   void setFrozen(bool f);
   void tick(uint32_t now);
 
  private:
+#if LZ_STATUS_LED_RGB
   Adafruit_NeoPixel pixel_{1, LZ_PIN_LED_RGB, NEO_GRB + NEO_KHZ800};
+#endif
+  uint32_t resolve(uint32_t now, bool forceSolid) const;
+  void write(uint32_t c);
   LzLedState state_ = LZLED_READY;
   bool locked_ = false;
   bool lowBatt_ = false;
   bool frozen_ = false;
-  uint32_t lastColor_ = 0xFFFFFFFF;  // change-driven: only push() when it differs
+  uint32_t faultUntil_ = 0;          // 0 = no fault overlay
+  uint32_t cdT0_ = 0, cdTotal_ = 0;  // countdown timing
+  uint32_t lastColor_ = 0xFFFFFFFF;  // change-driven: only write when it differs
 };
 
 // ---------------- Battery / power monitor (INA219, spec 1) ----------------
